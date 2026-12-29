@@ -18,8 +18,15 @@ const actual=t('Thực tế','Observed'), forecast=t('Dự báo','Forecast'), ba
 const colors=['#008579','#dd681e','#52667a','#306ed4','#90a6b9'];
 let catalog=[], series, result, generation=0, zoom=2, view=false, rows=[], lines=[], hidden=new Set();
 const choice=()=>series?.models.find(m=>m.id===$('model').value);
+const isReport=()=>!!series?.recording && $('model').value==='report';
+const runLabel=()=>isReport()?t('Xem kết quả đã lưu','View saved results'):t('Chạy dự báo','Run forecast');
 const future=()=>$('mode').value==='future';
 const notify=msg=>{$('notice').hidden=!msg;$('notice').textContent=msg};
+const demoDataset='BTCUSDT_15m_calf.csv';
+if(!['localhost','127.0.0.1','[::1]'].includes(location.hostname)){
+  $('uploadNote').textContent=t('CSV tải lên có thể được người khác xem. Chỉ dùng dữ liệu công khai.','Uploads may be visible to others. Use public data only.');
+  $('uploadNote').hidden=false;
+}
 async function api(url,options){
   const resp=await fetch('/api/'+url,options);
   const obj=await resp.json();
@@ -28,13 +35,15 @@ async function api(url,options){
 }
 function reset(){
   generation++;result=null;notify('');$('run').disabled=!series;
-  $('run').textContent=t('Chạy dự báo','Run forecast');
+  $('context').textContent='';
+  $('run').textContent=runLabel();
   $('timing').textContent='';$('results').hidden=true;$('export').disabled=true;
   $('legend').replaceChildren();lines=[];draw();
 }
 async function init(selected){
   try{
     catalog=(await api('datasets')).datasets;
+    $('demo').disabled=!catalog.some(d=>d.id===demoDataset);
     $('status').textContent=t('Đã kết nối','Connected'); $('status').className='ok';
     $('dataset').replaceChildren(...catalog.map(d=>new Option(d.name.replace('_calf.csv',''),d.id)));
     if(selected) $('dataset').value=selected;
@@ -60,25 +69,40 @@ async function refresh(){
     series=data;
     $('mode').disabled=$('model').disabled=false;
     $('model').replaceChildren(...data.models.map(m=>new Option('CALF · '+(m.backbone==='dinov3'?'CustomDINOv3ViT':'GPT-2')+' · '+m.label,m.id)),new Option('Naive · '+t('Giá trị cuối','Last value'),'naive'));
+    if(data.recording){
+      $('model').prepend(new Option(t('CALF · Kết quả đã lưu','CALF · Saved results'),'report'));
+      $('model').value='report';
+    }
     $('symbol').textContent=$('dataset').value.replace(/(_calf)?\.csv$/i,'').replace('BTCUSDT_','BTC/USDT · ')+' · '+$('variable').value;
     $('price').textContent=fmt(data.values.at(-1));
     const caption=document.createElement('small');
-    caption.textContent=data.dates.at(-1)+'  ·  '+fmt(data.count)+t(' dòng',' rows');
+    caption.textContent=t('Mốc cuối CSV ','Last CSV record ')+data.dates.at(-1)+'  ·  '+fmt(data.count)+t(' dòng',' rows');
     $('price').append(caption);
     modelChanged();
-    if(choice()) await run();
+    if(choice()||isReport()) await run();
   }catch(e){if(ticket===generation){notify(e.message);$('symbol').textContent='CALF'}}
 }
 function modelChanged(){
   const m=choice();
-  $('seq').disabled=$('pred').disabled=!!m;
+  $('seq').disabled=$('pred').disabled=!!m||isReport();
   if(m){$('seq').value=m.seq_len;$('pred').value=m.pred_len}
-  $('details').textContent=m?m.encoder.toUpperCase()+' · '+(m.backbone==='dinov3'?t('DINO tự huấn luyện, không dùng trọng số Meta','Custom DINO trained from scratch'):m.label):
+  $('details').textContent=m?(m.runtime==='onnx'?'ONNX Runtime':'PyTorch')+' · '+m.encoder.toUpperCase()+' · '+(m.backbone==='dinov3'?t('DINO tự huấn luyện','Custom DINO trained from scratch'):m.label):
     (series?.models.length?t('Lặp lại quan sát cuối','Repeat the last observation'):t('Chưa có checkpoint CALF phù hợp. Chỉ có Naive.','No matching CALF checkpoint. Only Naive is available.'));
+  if(isReport()){
+    $('seq').value=$('pred').value=96;
+    $('details').textContent=t('Báo cáo CustomDINOv3ViT từ lần chạy trên máy. Máy chủ chưa có trọng số để chạy CALF trực tiếp.','Saved CustomDINOv3ViT report from a local run. Live CALF weights are unavailable on this server.');
+  }
   reset();if(series)render();
 }
 async function run(){
   if(!series||!$('seq').reportValidity()||!$('pred').reportValidity())return;
+  if(isReport()){
+    reset();
+    result=series.recording[$('mode').value];
+    $('timing').textContent=t('Kết quả đã lưu','Saved results');
+    setView(false);
+    return;
+  }
   reset();const ticket=generation,m=choice();
   $('run').disabled=true;$('run').textContent=t('Đang chạy…','Running…');
   const payload={dataset:$('dataset').value,variable:$('variable').value,seq_len:+$('seq').value,pred_len:+$('pred').value,
@@ -89,7 +113,7 @@ async function run(){
     result=reply.data;$('timing').textContent=reply.elapsed_ms+' ms';
     setView(false);
   }catch(e){if(ticket===generation){notify(e.message);render()}}
-  finally{if(ticket===generation){$('run').disabled=false;$('run').textContent=t('Chạy dự báo','Run forecast')}}
+  finally{if(ticket===generation){$('run').disabled=false;$('run').textContent=runLabel()}}
 }
 function setView(evaluation){
   view=evaluation;
@@ -99,9 +123,14 @@ function setView(evaluation){
 }
 function render(){
   lines=[actual];
+  const calf=!!choice()||isReport();
+  const isBTC=$('dataset').value===demoDataset;
+  const description=isBTC?t('Binance Spot · Nến 15 phút · UTC · Dữ liệu lịch sử','Binance Spot · 15 min candles · UTC · Historical data'):t('Dữ liệu từ CSV','CSV data');
+  $('context').textContent=description;
   if(result){
-    lines.push(choice()?forecast:'Naive');
-    if(choice())lines.push('Naive');
+    $('context').textContent+=' · '+(future()?t('Sau mốc cuối CSV','After CSV end'):t('Kiểm thử','Backtest'))+' '+result.timestamps[0]+' → '+result.timestamps.at(-1);
+    lines.push(calf?forecast:'Naive');
+    if(calf)lines.push('Naive');
     if(result.teacher_guidance)lines.push('Teacher');
     if(result.margin!=null)lines.push(band);
   }
@@ -120,22 +149,26 @@ function render(){
   const keys=['mae','rmse','mape','mda'];
   const metrics=['MAE','RMSE','MAPE (%)','MDA (%)'];
   if(view){
-    const ev=choice()?.evaluation,score=ev?.variables[$('variable').value];
+    const ev=isReport()?series.recording.evaluation:choice()?.evaluation,score=ev?.variables[$('variable').value];
     $('resultTitle').textContent=t('Đánh giá tập test','Test evaluation');
     if(!score){area.textContent=t('Chưa có báo cáo cho cấu hình này.','No report for this configuration.');return}
     area.style.display='block';
     area.textContent=ev.test_windows+t(' cửa sổ không chồng lấn · Độ phủ thực tế ',' non-overlapping windows · Actual coverage ')+fmt(score.coverage*100)+'%';
+    if(score.naive.mae!==score.calf.mae){
+      area.textContent+=' · '+(score.naive.mae<score.calf.mae?'Naive':'CALF')+t(' có MAE thấp hơn trên tập test.',' has lower test MAE.');
+    }
     rows=[[t('Mô hình','Model'),...metrics],...['calf','naive'].map(k=>[k.toUpperCase(),...keys.map(key=>score[k][key])])];
   }else if(result){
     const r=result;
     area.style.display='';
-    $('resultTitle').textContent=(future()?t('Dự báo sau mốc cuối','After the last observation'):t('Kiểm thử lịch sử','Backtest'))+' · '+r.prediction.length+t(' bước',' steps');
+    $('resultTitle').textContent=(future()?t('Dự báo sau mốc cuối','After the last observation'):t('Kiểm thử lịch sử','Backtest'))+' · '+r.prediction.length+t(' bước',' steps')+' · '+(calf?'CALF':'Naive');
+    if(future())area.textContent=t('CSV chưa có giá trị thực tế cho khoảng này nên chưa thể tính sai số.','No observations in the CSV for this interval, so errors are unavailable.');
     if(r.metrics)keys.forEach((key,i)=>{
       const el=document.createElement('div'),title=document.createElement('small'),val=document.createElement('b');
       title.textContent=metrics[i];val.textContent=fmt(r.metrics[key]);el.append(title,val);area.append(el);
     });
-    rows=[[t('Thời gian','Time'),...(future()?[]:[actual]),choice()?'CALF':'Naive',...(choice()?['Naive']:[]),...(future()?[]:[t('Sai số tuyệt đối','Absolute error')])],
-      ...r.prediction.map((v,i)=>[r.timestamps[i],...(future()?[]:[r.ground_truth[i]]),v,...(choice()?[r.naive_baseline[i]]:[]),...(future()?[]:[Math.abs(v-r.ground_truth[i])])])];
+    rows=[[t('Thời gian','Time'),...(future()?[]:[actual]),calf?'CALF':'Naive',...(calf?['Naive']:[]),...(future()?[]:[t('Sai số tuyệt đối','Absolute error')])],
+      ...r.prediction.map((v,i)=>[r.timestamps[i],...(future()?[]:[r.ground_truth[i]]),v,...(calf?[r.naive_baseline[i]]:[]),...(future()?[]:[Math.abs(v-r.ground_truth[i])])])];
   }else return;
   rows.forEach((row,i)=>{
     const tr=document.createElement('tr');
@@ -157,7 +190,7 @@ function draw(mouse){
   const n=cut-start, total=n+horizon;
   const dates=series.dates.slice(start,cut).concat(r?.timestamps||[]);
   const values=series.values.slice(start,cut).concat(r?.ground_truth||[]);
-  const sets=[values,r?.prediction,choice()?r?.naive_baseline:null,r?.teacher_guidance];
+  const sets=[values,r?.prediction,(choice()||isReport())?r?.naive_baseline:null,r?.teacher_guidance];
   const range=sets.flatMap((s,i)=>s&&!hidden.has(lines[i])?s:[]);
   const margin=hidden.has(band)?0:r?.margin||0;
   if(margin)range.push(...r.prediction.map(v=>v-margin),...r.prediction.map(v=>v+margin));
@@ -211,9 +244,18 @@ document.querySelectorAll('[data-range]').forEach(btn=>{
 $('export').onclick=()=>{
   const content=rows.map(row=>row.map(v=>'"'+String(v??'').replaceAll('"','""')+'"').join(',')).join('\r\n');
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\uFEFF',content],{type:'text/csv'}));
-  a.download='CALF-'+(view?'test':$('mode').value)+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  a.download='CALF-'+(isReport()?'saved-':'')+(view?'test':$('mode').value)+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 };
 $('upload').onclick=()=>$('file').click();
+$('demo').onclick=async()=>{
+  $('dataset').value=demoDataset;
+  $('mode').value='backtest';
+  $('seq').value=$('pred').value=96;
+  view=false;
+  $('work').classList.add('selected');$('bench').classList.remove('selected');
+  hidden=new Set(['Teacher',band]);
+  await datasetChanged();
+};
 $('file').onchange=async()=>{
   if(!$('file').files.length)return;
   const body=new FormData();body.append('file',$('file').files[0]);

@@ -1,4 +1,3 @@
-import hashlib
 import io
 import json
 import os
@@ -15,13 +14,14 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from forecasting import ROOT, compute_metrics, predict, runs
+from forecasting import ROOT, compute_metrics, csv_hashes, predict, runs
 
 CUSTOM_DATASETS_DIR = ROOT / "datasets" / "custom"
 CUSTOM_DATASETS_DIR.mkdir(parents=True, exist_ok=True)
 DEFAULT = "BTCUSDT_15m_calf.csv"
 FILE_LOCK = threading.Lock()
-app = FastAPI(title="CALF Studio", version="3.0")
+app = FastAPI(title="CALF Studio", version="4.0")
+REPORT = ROOT / "demo" / "btc-report.json"
 app.mount("/static", StaticFiles(directory=ROOT / "frontend"), name="static")
 
 
@@ -61,7 +61,22 @@ def read_frame(name):
         df = pd.read_csv(io.BytesIO(raw))
     except (ValueError, UnicodeError):
         raise HTTPException(422, "CSV không hợp lệ.")
-    return df, hashlib.sha256(raw).hexdigest()
+    return df, csv_hashes(raw)
+
+
+def matching_runs(dataset, variable, hashes):
+    """Prefer a matching training run locally over a duplicate packaged demo."""
+    seen = set()
+    for directory, meta in runs():
+        a = meta["args"]
+        if (meta["sha256"] not in hashes or variable not in meta["columns"]
+                or a["data_path"] != dataset):
+            continue
+        key = (a["model_id"], a["backbone"], a["encoder"], a["seq_len"], a["pred_len"])
+        if meta.get("runtime") == "onnx" and key in seen:
+            continue
+        seen.add(key)
+        yield directory, meta
 
 
 @app.get("/health")
@@ -111,7 +126,7 @@ def datasets():
 
 @app.get("/api/series")
 def series(dataset: str = DEFAULT, variable: str = "close"):
-    df, digest = read_frame(dataset)
+    df, hashes = read_frame(dataset)
     if variable not in df or "date" not in df:
         raise HTTPException(422, "Không tìm thấy cột dữ liệu.")
     values = pd.to_numeric(df[variable], errors="coerce").to_numpy(float)
@@ -126,14 +141,8 @@ def series(dataset: str = DEFAULT, variable: str = "close"):
             422, "Kiểm tra giá trị thiếu, trùng hoặc sai thứ tự thời gian."
         )
     models = []
-    for directory, meta in runs():
+    for directory, meta in matching_runs(dataset, variable, hashes):
         a = meta["args"]
-        if (
-            meta["sha256"] != digest
-            or variable not in meta["columns"]
-            or a["data_path"] != dataset
-        ):
-            continue
         report = directory / "evaluation.json"
         models.append(
             dict(
@@ -141,20 +150,27 @@ def series(dataset: str = DEFAULT, variable: str = "close"):
                 backbone=a["backbone"],
                 encoder=a["encoder"],
                 label=a["model_id"],
+                runtime=meta.get("runtime", "pytorch"),
                 seq_len=a["seq_len"],
                 pred_len=a["pred_len"],
                 evaluation=json.loads(report.read_text()) if report.exists() else None,
             )
         )
+    recording = None
+    if not models and dataset == DEFAULT and variable == "close" and REPORT.is_file():
+        saved = json.loads(REPORT.read_text(encoding="utf-8"))
+        if saved["sha256"] in hashes:
+            recording = saved
     return dict(
         values=values[-4096:].tolist(),
         dates=df.date.astype(str).tolist()[-4096:],
         count=len(df),
         models=models,
+        recording=recording,
     )
 
 
-def run_calf_inference(req, df, digest):
+def run_calf_inference(req, df, hashes):
     n, h = req.seq_len, req.pred_len
     end = len(df) - h if req.mode == "backtest" else len(df)
     if end < n or "date" not in df or req.variable not in df:
@@ -162,15 +178,12 @@ def run_calf_inference(req, df, digest):
     directory = None
     columns = [req.variable]
     if req.backbone != "naive":
-        for folder, meta in runs():
+        for folder, meta in matching_runs(req.dataset, req.variable, hashes):
             a = meta["args"]
             if req.checkpoint and req.checkpoint != folder.name:
                 continue
             if (
-                meta["sha256"] == digest
-                and a["data_path"] == req.dataset
-                and req.variable in meta["columns"]
-                and a["seq_len"] == n
+                a["seq_len"] == n
                 and a["pred_len"] == h
                 and all(
                     getattr(req, k) is None or getattr(req, k) == a[k]
@@ -232,6 +245,7 @@ def run_calf_inference(req, df, digest):
         teacher_guidance=guidance,
         margin=margin,
         checkpoint=directory.name if directory else None,
+        runtime=meta.get("runtime", "pytorch") if directory else "naive",
         ground_truth=actual.tolist() if actual is not None else None,
         metrics=compute_metrics(actual, pred) if actual is not None else None,
         naive_metrics=compute_metrics(actual, baseline) if actual is not None else None,
@@ -241,9 +255,9 @@ def run_calf_inference(req, df, digest):
 @app.post("/api/forecast")
 def forecast(req: ForecastRequest):
     start = time.perf_counter()
-    df, digest = read_frame(req.dataset)
+    df, hashes = read_frame(req.dataset)
     try:
-        data = run_calf_inference(req, df, digest)
+        data = run_calf_inference(req, df, hashes)
     except (ValueError, TypeError, OverflowError):
         raise HTTPException(422, "Dữ liệu không hợp lệ.")
     except (RuntimeError, ImportError, OSError):

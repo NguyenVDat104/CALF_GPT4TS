@@ -1,6 +1,8 @@
 """Load trusted local CALF runs and forecast from history only."""
 
+import hashlib
 import json
+import os
 from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,10 +12,18 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent
 CHECKPOINTS = ROOT / "checkpoints"
+DEMO = Path(os.environ.get("CALF_DEMO_DIR", ROOT / "demo" / "BTC15_ori"))
 INFERENCE_LOCK = Lock()
 
 
-def runs():
+def csv_hashes(raw):
+    """LF for new runs, plus legacy CRLF and exact-byte identities."""
+    lf = raw.replace(b"\r\n", b"\n")
+    return tuple(hashlib.sha256(data).hexdigest() for data in
+                 (lf, lf.replace(b"\n", b"\r\n"), raw))
+
+
+def runs(include_demo=True):
     for config in sorted(CHECKPOINTS.glob("*/config.json")):
         if not (config.parent / "checkpoint.pth").is_file():
             continue
@@ -27,6 +37,26 @@ def runs():
             yield config.parent, meta
         except (OSError, ValueError, KeyError):
             continue
+    if include_demo and (DEMO / "model.onnx").is_file():
+        yield DEMO, json.loads((DEMO / "config.json").read_text())
+
+
+@lru_cache(maxsize=1)
+def load_onnx(path, expected_digest, version):
+    import onnxruntime as ort
+
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != expected_digest:
+        raise RuntimeError("Invalid demo model")
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = 1
+    opts.inter_op_num_threads = 1
+    opts.enable_cpu_mem_arena = False
+    opts.add_session_config_entry("session.disable_prepacking", "1")
+    return ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
 
 
 @lru_cache(maxsize=1)
@@ -49,14 +79,24 @@ def load_model(directory, version):
 
 
 def predict(directory, meta, history):
-    import torch
-
     mean = np.asarray(meta["mean"])
     scale = np.asarray(meta["scale"])
-    x = torch.as_tensor((history - mean) / scale, dtype=torch.float32)
+    x = np.asarray((history - mean) / scale, dtype=np.float32)
+    if meta.get("runtime") == "onnx":
+        path = directory / "model.onnx"
+        with INFERENCE_LOCK:
+            session = load_onnx(path, meta["model_sha256"], path.stat().st_mtime_ns)
+            outputs = [session.run(None, {"history": row[None]}) for row in x]
+        pred, teacher = (np.concatenate(batch) * scale + mean for batch in zip(*outputs))
+        if not np.isfinite(pred).all() or not np.isfinite(teacher).all():
+            raise ValueError("Non-finite demo output")
+        return pred, teacher
+
+    import torch
+
     with INFERENCE_LOCK, torch.inference_mode():
         model = load_model(directory, (directory / "checkpoint.pth").stat().st_mtime_ns)
-        out = model(x)
+        out = model(torch.from_numpy(x))
         pred = out["outputs_time"].numpy() * scale + mean
         teacher = out.get("outputs_text")
         if teacher is not None:
@@ -126,13 +166,12 @@ def evaluate(directory, meta, values):
 
 
 if __name__ == "__main__":
-    import hashlib
     import pandas as pd
 
-    for directory, meta in runs():
+    for directory, meta in runs(include_demo=False):
         args = meta["args"]
         path = Path(args["root_path"], args["data_path"])
-        if hashlib.sha256(path.read_bytes()).hexdigest() != meta["sha256"]:
+        if meta["sha256"] not in csv_hashes(path.read_bytes()):
             raise ValueError("Dataset changed since training")
         print(
             evaluate(

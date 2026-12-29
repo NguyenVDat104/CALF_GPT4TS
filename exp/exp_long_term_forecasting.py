@@ -16,7 +16,7 @@ from sklearn.utils import resample
 
 import json
 from pathlib import Path
-import hashlib
+from forecasting import csv_hashes
 
 class Exp_Long_Term_Forecast(Exp_Basic):
     def __init__(self, args  ):
@@ -77,13 +77,14 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         start = 0
         last = Path(path, "last.pth")
         source = Path(self.args.root_path, self.args.data_path)
-        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        hashes = csv_hashes(source.read_bytes())
+        digest = hashes[0]
         if self.args.resume:
             state = torch.load(last, map_location="cpu", weights_only=True)
             for key, value in state["args"].items():
                 if key not in {"resume", "train_epochs", "log_fine_name", "num_workers", "checkpoints"} and value != vars(self.args)[key]:
                     raise ValueError(f"Resume configuration changed: {key}")
-            if digest != state["sha256"]:
+            if state["sha256"] not in hashes:
                 raise ValueError("Training CSV changed")
             self.model.load_state_dict(state["model"])
             model_optim.load_state_dict(state["optimizer"])

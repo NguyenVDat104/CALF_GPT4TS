@@ -129,7 +129,7 @@ def test_checkpoint_no_target_leakage():
     df, digest = server.read_frame(server.DEFAULT)
     req = server.ForecastRequest()
     if not any(
-        m["sha256"] == digest
+        m["sha256"] in digest
         and m["args"]["backbone"] == "dinov3"
         and m["args"]["pred_len"] == m["args"]["seq_len"] == 96
         for _, m in runs()

@@ -1,4 +1,4 @@
-FROM python:3.10-slim
+FROM python:3.11-slim
 
 WORKDIR /app
 
@@ -6,11 +6,13 @@ WORKDIR /app
 RUN useradd -m -u 1000 user
 ENV HOME=/home/user \
     PATH=/home/user/.local/bin:$PATH \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    OMP_NUM_THREADS=1
 
 # Install dependencies
 COPY --chown=user requirements.txt /app/requirements.txt
-ARG WITH_CALF=1
+ARG WITH_CALF=0
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt && \
     if [ "$WITH_CALF" = 1 ]; then pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu; fi
@@ -20,7 +22,7 @@ COPY --chown=user . /app
 
 # Create runtime directories and grant ownership
 RUN mkdir -p /app/datasets/custom /app/ssl && \
-    chown -R user:user /app
+    chown user:user /app/datasets/custom /app/ssl
 
 USER user
 

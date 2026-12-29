@@ -16,6 +16,9 @@ header button:hover{background:#ffffff0b;color:white}.selected{border-color:#50d
 small,p{color:var(--muted);font-size:13px;line-height:1.5}
 #status{margin-left:auto;color:#d0dfe8;display:flex;align-items:center;gap:9px}#status:before{content:"";width:7px;height:7px;background:#ffbd66;border-radius:50%}#status.ok:before{background:#53ddbb;box-shadow:0 0 0 4px #53ddbb14}#lang{border:1px solid #ffffff40;height:33px}
 .title,.row{justify-content:space-between;gap:10px}.title{margin:26px 0 21px}
+.actions{display:flex;gap:8px;flex-wrap:wrap}#demo{color:var(--accent)}
+#context:not(:empty),#uploadNote{margin-top:9px}
+@media(max-width:740px){.title{flex-wrap:wrap}.actions{width:100%}.actions button{flex:1}}
 h1{font-size:clamp(22px,2vw,31px);letter-spacing:-.9px;font-weight:650}h2{font-size:18px;gap:10px;font-weight:650;letter-spacing:-.35px}
 .layout{display:grid;grid-template-columns:clamp(265px,22vw,320px) minmax(0,1fr);gap:22px;align-items:start;margin-bottom:48px}
 aside,article{border:1px solid var(--edge);border-radius:14px;background:white;box-shadow:0 2px 4px #18394a05;padding:23px}
