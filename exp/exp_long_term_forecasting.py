@@ -14,13 +14,9 @@ import torch.nn.functional as F
 from exp.ablUtils import * 
 from sklearn.utils import resample
 
-os.environ["CUDA_VISIBLE_DEVICES"] = "0,1,2"
-'''
-
-ls /p/selfdrivingpj/projects_time/LLaTA/checkpoints/long_term_forecast_ETTm1_96_336_llm_to_trsf_GPT4TS_ETTm1_ftM_sl96_ll0_pl336_dm768_nh4_el2_dl1_df768_fc1_ebtimeF_dtTrue_test_gpt6_0/checkpoint.pth
-
-'''
-warnings.filterwarnings('ignore')
+import json
+from pathlib import Path
+import hashlib
 
 class Exp_Long_Term_Forecast(Exp_Basic):
     def __init__(self, args  ):
@@ -61,7 +57,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         print( 'gpu——count1: ', torch.cuda.device_count())
         train_data, train_loader = self._get_data(flag='train')
         vali_data, vali_loader = self._get_data(flag='val')
-        test_data, test_loader = self._get_data(flag='test', vali_test=True)
+        history = []
         
         path = os.path.join(self.args.checkpoints, setting)
         if not os.path.exists(path):
@@ -78,7 +74,32 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(model_optim, T_max=self.args.tmax, eta_min=1e-8)
         print( 'gpu——count2: ', torch.cuda.device_count())
         
-        for epoch in range(self.args.train_epochs):
+        start = 0
+        last = Path(path, "last.pth")
+        source = Path(self.args.root_path, self.args.data_path)
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        if self.args.resume:
+            state = torch.load(last, map_location="cpu", weights_only=True)
+            for key, value in state["args"].items():
+                if key not in {"resume", "train_epochs", "log_fine_name", "num_workers", "checkpoints"} and value != vars(self.args)[key]:
+                    raise ValueError(f"Resume configuration changed: {key}")
+            if digest != state["sha256"]:
+                raise ValueError("Training CSV changed")
+            self.model.load_state_dict(state["model"])
+            model_optim.load_state_dict(state["optimizer"])
+            loss_optim.load_state_dict(state["projection_optimizer"])
+            scheduler.load_state_dict(state["scheduler"])
+            history = state["history"]
+            start = len(history)
+            early_stopping.val_loss_min = min(row["validation_mse"] for row in history)
+            early_stopping.best_score = -early_stopping.val_loss_min
+            early_stopping.counter = state["counter"]
+            torch.set_rng_state(state["rng"])
+            if self.args.use_gpu:
+                torch.cuda.set_rng_state_all(state["cuda_rng"])
+            del state
+
+        for epoch in range(start, self.args.train_epochs):
             iter_count = 0
             train_loss = []
 
@@ -98,7 +119,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 outputs_dict = self.model(batch_x)
                 # print(outputs_dict["outputs_time"].shape , batch_y.shape)
                 # exit()
-                loss = criterion(outputs_dict, batch_y)
+                loss = criterion(outputs_dict, batch_y[:, -self.args.pred_len:, :])
 
                 train_loss.append(loss.item())
 
@@ -129,7 +150,18 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             else:
                 adjust_learning_rate(model_optim, epoch + 1, self.args)
                 
+            if not np.isfinite([train_loss, vali_loss]).all():
+                raise ValueError("Non-finite training or validation loss")
+            history.append(dict(epoch=epoch+1, train=float(train_loss), validation_mse=float(vali_loss)))
+            Path(path, 'history.json').write_text(json.dumps(history, indent=2))
             early_stopping(vali_loss, self.model, path)
+            torch.save(dict(model=self.model.state_dict(), optimizer=model_optim.state_dict(),
+                            projection_optimizer=loss_optim.state_dict(), scheduler=scheduler.state_dict(),
+                            rng=torch.get_rng_state(), cuda_rng=torch.cuda.get_rng_state_all() if self.args.use_gpu else [],
+                            history=history, args=vars(self.args), sha256=digest,
+                            counter=early_stopping.counter), last.with_suffix(".tmp"))
+            last.with_suffix(".tmp").replace(last)
+            Path(path, "evaluation.json").unlink(missing_ok=True)
             if early_stopping.early_stop:
                 print("Early stopping")
                 break
@@ -138,15 +170,17 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         best_model_path = path + '/' + 'checkpoint.pth'
         self.model.load_state_dict(torch.load(best_model_path))
 
+        if self.args.data == 'custom':
+            meta = dict(args=vars(self.args), columns=train_data.columns,
+                        mean=train_data.scaler.mean_.tolist(), scale=train_data.scaler.scale_.tolist(),
+                        sha256=digest)
+            Path(path, 'config.json').write_text(json.dumps(meta, indent=2))
         return self.model
 
     def vali(self, vali_data, vali_loader, criterion):
         total_loss = []
 
-        self.model.in_layer.eval()
-        self.model.out_layer.eval()
-        self.model.time_proj.eval()
-        self.model.text_proj.eval()
+        self.model.eval()
 
         with torch.no_grad():
             for i, (batch_x, batch_y, batch_x_mark, batch_y_mark) in enumerate(vali_loader):
@@ -168,20 +202,19 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 # TODO 验证集的损失函数并不包含蒸馏损失
                 loss = F.mse_loss(pred, true)
 
-                total_loss.append(loss)
+                total_loss.extend([loss.item()] * len(pred))
 
         total_loss = np.average(total_loss)
 
-        self.model.in_layer.train()
-        self.model.out_layer.train()
-        self.model.time_proj.train()
-        self.model.text_proj.train()
+        self.model.train()
 
         return total_loss
 
     def test(self, setting, test=0 , log_fine_name = '' ,  ii = -1 ):
         test_data, test_loader = self._get_data(flag='test')
-        # if test:
+        if test:
+            self.model.load_state_dict(torch.load(Path(self.args.checkpoints, setting, 'checkpoint.pth'),
+                                                  map_location=self.device, weights_only=True))
         #     print('loading model')
             # self.model.load_state_dict(torch.load(os.path.join('./checkpoints/' + setting, 'checkpoint.pth')))
         preds = []
@@ -205,8 +238,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 preds.append(pred)
                 trues.append(true)
 
-        preds = np.array(preds)
-        trues = np.array(trues)
+        preds = np.concatenate(preds)
+        trues = np.concatenate(trues)
         print('test shape1:', preds.shape, trues.shape)
         preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
         trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
@@ -229,6 +262,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         # np.save(folder_path + f'pred_{ii}.npy', preds)
         # np.save(folder_path + f'true_{ii}.npy', trues)
 
+        Path(self.args.checkpoints, setting, "metrics.json").write_text(json.dumps(
+            dict(windows=len(preds), mae_scaled=float(mae), mse_scaled=float(mse)), indent=2))
         return mae, mse
             
     # def bootstrap_preds(self, preds,labels , n_iterations = 1000 ):
@@ -265,7 +300,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         # loaded_state_dict = torch.load(model_dir)
         
         if model_dir is not None : 
-            self.model.load_state_dict(torch.load(model_dir), strict=False)
+            self.model.load_state_dict(torch.load(model_dir, map_location=self.device, weights_only=True))
         else:
             self.model.load_state_dict(torch.load(os.path.join('./checkpoints/' + setting, 'checkpoint.pth')))
             
@@ -290,8 +325,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 preds.append(pred)
                 trues.append(true)
 
-        preds = np.array(preds)
-        trues = np.array(trues)
+        preds = np.concatenate(preds)
+        trues = np.concatenate(trues)
         # print('test shape1:', preds.shape, trues.shape)
         preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
         trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
@@ -336,8 +371,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     preds.append(pred)
                     trues.append(true)
 
-            preds = np.array(preds)
-            trues = np.array(trues)
+            preds = np.concatenate(preds)
+            trues = np.concatenate(trues)
             preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
             trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
             mae, mse, rmse, mape, mspe = metric(preds, trues)
@@ -367,8 +402,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     preds.append(pred)
                     trues.append(true)
 
-            preds = np.array(preds)
-            trues = np.array(trues)
+            preds = np.concatenate(preds)
+            trues = np.concatenate(trues)
             preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
             trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
             mae, mse, rmse, mape, mspe = metric(preds, trues)
@@ -397,8 +432,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     preds.append(pred)
                     trues.append(true)
 
-            preds = np.array(preds)
-            trues = np.array(trues)
+            preds = np.concatenate(preds)
+            trues = np.concatenate(trues)
             preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
             trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
             mae, mse, rmse, mape, mspe = metric(preds, trues)

@@ -30,9 +30,9 @@ jobs:
           pip install -r requirements.txt
           pip install pytest httpx
 
-      - name: Run Pytest Test Suite
+      - name: Run Pytest Test Suite (AI Quality & Security Tests)
         run: |
-          pytest test_server.py -v
+          python -m pytest tests/ test_server.py -v
 
   # =========================================================================
   # STAGE 2: CONTINUOUS DEPLOYMENT (CD) - BUILD & PUSH DOCKER IMAGE

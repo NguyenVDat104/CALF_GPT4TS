@@ -1,0 +1,9 @@
+﻿-r requirements.txt
+torch>=2.6
+matplotlib>=3.7
+tqdm
+setuptools<82
+statsmodels
+transformers>=4.45,<5
+peft>=0.13,<0.18
+einops

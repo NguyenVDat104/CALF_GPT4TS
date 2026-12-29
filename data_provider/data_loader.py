@@ -10,7 +10,7 @@ from utils.timefeatures import time_features
 from data_provider.m4 import M4Dataset, M4Meta
 from data_provider.uea import subsample, interpolate_missing, Normalizer
 import warnings
-from statsmodels.tsa.seasonal import STL
+
 from typing import Tuple
 
 warnings.filterwarnings('ignore')
@@ -28,6 +28,7 @@ def decompose(
             Tuple[torch.Tensor, torch.Tensor, torch.Tensor]: Decomposed components. Shape: (1, seq_len).
         """
         x = x.squeeze(0).cpu().numpy()
+        from statsmodels.tsa.seasonal import STL
         decomposed = STL(x, period=period).fit()
         trend = decomposed.trend.astype(np.float32)
         seasonal = decomposed.seasonal.astype(np.float32)
@@ -276,6 +277,12 @@ class Dataset_Custom(Dataset):
         cols.remove(self.target)
         cols.remove('date')
         df_raw = df_raw[['date'] + cols + [self.target]]
+        dates = pd.to_datetime(df_raw.date)
+        if dates.hasnans or not dates.is_monotonic_increasing or not dates.is_unique:
+            raise ValueError("Invalid or unordered timestamps")
+        self.columns = [self.target] if self.features == 'S' else cols + [self.target]
+        if not np.isfinite(df_raw[self.columns].to_numpy(dtype=float)).all():
+            raise ValueError("Non-finite training data")
         num_train = int(len(df_raw) * 0.7)
         num_test = int(len(df_raw) * 0.2)
         num_vali = len(df_raw) - num_train - num_test

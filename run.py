@@ -2,10 +2,6 @@ import argparse
 import os
 import torch
 from exp.exp_long_term_forecasting import Exp_Long_Term_Forecast
-from exp.exp_imputation import Exp_Imputation
-from exp.exp_short_term_forecasting import Exp_Short_Term_Forecast
-from exp.exp_anomaly_detection import Exp_Anomaly_Detection
-from exp.exp_classification import Exp_Classification
 from utils.print_args import print_args
 import random
 import numpy as np
@@ -61,7 +57,7 @@ if __name__ == '__main__':
     parser.add_argument('--enc_in', type=int, default=7, help='encoder input size')
     parser.add_argument('--dec_in', type=int, default=7, help='decoder input size')
     parser.add_argument('--c_out', type=int, default=7, help='output size')
-    parser.add_argument('--d_model', type=int, default=512, help='dimension of model')
+    parser.add_argument('--d_model', type=int, default=768, help='dimension of model')
     parser.add_argument('--n_heads', type=int, default=8, help='num of heads')
     parser.add_argument('--e_layers', type=int, default=2, help='num of encoder layers')
     parser.add_argument('--d_layers', type=int, default=1, help='num of decoder layers')
@@ -92,7 +88,7 @@ if __name__ == '__main__':
     parser.add_argument('--logits_loss', type=str, default='l1', choices=['l1', 'mse', 'smooth_l1', 'huber', 'cosine', 'kl_div'], help='output logits distillation loss function')
 
     # GPU
-    parser.add_argument('--use_gpu', type=bool, default=True, help='use gpu')
+    parser.add_argument('--use_gpu', type=lambda v: v.lower() in ('true','1'), default=True, help='use gpu')
     parser.add_argument('--gpu', type=int, default=0, help='gpu')
     parser.add_argument('--use_multi_gpu', action='store_true', help='use multiple gpus', default=False)
     parser.add_argument('--devices', type=str, default='0,1,2,3', help='device ids of multile gpus')
@@ -139,9 +135,23 @@ if __name__ == '__main__':
     parser.add_argument('--encoder', type=str, default='pca', choices=['pca', 'dinov3', 'adaptive'], help='input encoder architecture, options: [pca, dinov3, adaptive]')
     parser.add_argument('--dinov3_model_name', type=str, default='facebook/dinov3-vitb16-pretrain-lvd1689m', help='HuggingFace checkpoint or local path for DINO-V3')
     parser.add_argument('--dinov3_layers', type=int, default=6, help='number of layers for DINO-V3 backbone')
-    parser.add_argument('--dinov3_pretrained', type=int, default=1, help='1: try loading pretrained HuggingFace checkpoint with automatic fallback; 0: pure PyTorch architecture')
+    parser.add_argument('--dinov3_pretrained', type=int, choices=[0, 1], default=1, help='1: require compatible pretrained weights; 0: train custom architecture from scratch')
 
+    parser.add_argument('--bootstrap_eval', type=int, choices=[0, 1], default=0)
+    parser.add_argument('--window_stride', type=int, default=1)
+    parser.add_argument('--lora', action='store_true')
+    parser.add_argument('--resume', action='store_true')
     args = parser.parse_args()
+    if args.lora and args.backbone != "gpt2":
+        parser.error("--lora requires GPT-2")
+    if args.backbone == 'dinov3' and 'randomInit' in args.model_id:
+        parser.error("randomInit is a GPT-2 ablation")
+    if args.d_model != 768 or args.d_model % args.n_heads:
+        parser.error("Use d_model=768 and a compatible head count with the supplied PCA embeddings")
+    if args.window_stride < 1:
+        parser.error("window_stride must be positive")
+    if args.use_multi_gpu:
+        args.device_ids = [int(i) for i in args.devices.split(',')]
     args.use_gpu = True if torch.cuda.is_available() and args.use_gpu else False
 
     # if args.use_gpu and args.use_multi_gpu:
@@ -158,12 +168,16 @@ if __name__ == '__main__':
     if args.task_name == 'long_term_forecast':
         Exp = Exp_Long_Term_Forecast
     elif args.task_name == 'short_term_forecast':
+        from exp.exp_short_term_forecasting import Exp_Short_Term_Forecast
         Exp = Exp_Short_Term_Forecast
     elif args.task_name == 'imputation':
+        from exp.exp_imputation import Exp_Imputation
         Exp = Exp_Imputation
     elif args.task_name == 'anomaly_detection':
+        from exp.exp_anomaly_detection import Exp_Anomaly_Detection
         Exp = Exp_Anomaly_Detection
     elif args.task_name == 'classification':
+        from exp.exp_classification import Exp_Classification
         Exp = Exp_Classification
     else:
         Exp = Exp_Long_Term_Forecast
@@ -191,6 +205,10 @@ if __name__ == '__main__':
             ii)
         if getattr(args, 'backbone', 'gpt2') != 'gpt2' or getattr(args, 'encoder', 'pca') != 'pca':
             setting_str += f'_bb{args.backbone}_ec{args.encoder}'
+        if args.lora:
+            setting_str += '_lora'
+        if args.backbone == 'dinov3':
+            setting_str += f'_d{args.dinov3_layers}_pre{args.dinov3_pretrained}'
         return setting_str
 
     maes , mses = [] , []
@@ -208,7 +226,8 @@ if __name__ == '__main__':
             # print(setting)
             # ckpt_dir = '/p/selfdrivingpj/projects_time/LLaTA_thing/checkpoints/'
             # ckpt_dir = './checkpoints/'
-            ckpt_dir = '/p/selfdrivingpj/projects_time/LLaTA/checkpoints/'
+            ckpt_dir = os.path.join(args.checkpoints, '')
+            os.makedirs('bootstrap', exist_ok=True)
             if not os.path.exists(os.path.join(ckpt_dir + setting, 'checkpoint.pth')):
                 print(args.model_id , ii , ' lost!')
                 continue
@@ -240,7 +259,7 @@ if __name__ == '__main__':
                 #     print('finished!!')
                 #     exit()
 
-                if os.path.exists(path + '/' + 'checkpoint.pth') :
+                if os.path.exists(path + '/' + 'checkpoint.pth') and not args.resume:
                     print(ii , args.model_id , 'has been finished!')
                     continue
                     

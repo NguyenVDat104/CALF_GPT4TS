@@ -16,3 +16,8 @@ datasets/expanded_1gb/
 datasets/expanded/
 scratch/
 
+
+output/
+.pytest_cache/
+datasets/custom/*
+!datasets/custom/BTCUSDT_15m_calf.csv

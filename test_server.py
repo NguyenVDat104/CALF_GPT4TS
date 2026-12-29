@@ -27,7 +27,7 @@ def test_forecast_inference_default():
         "variable": "close",
         "seq_len": 96,
         "pred_len": 96,
-        "backbone": "dinov3",
+        "backbone": "naive",
         "encoder": "pca",
         "stride": 1,
         "distill_loss": "cosine",

@@ -36,7 +36,7 @@ python run.py \
     --backbone dinov3 \
     --encoder pca \
     --dinov3_layers 6 \
-    --dinov3_pretrained 1 \
+    --dinov3_pretrained 0 \
     --distill_loss cosine \
     --task_loss l1 \
     --bootstrap_eval $bootstrap_eval \
@@ -115,7 +115,7 @@ python run.py \
     --backbone dinov3 \
     --encoder dinov3 \
     --dinov3_layers 6 \
-    --dinov3_pretrained 1 \
+    --dinov3_pretrained 0 \
     --distill_loss cosine \
     --task_loss l1 \
     --bootstrap_eval $bootstrap_eval \

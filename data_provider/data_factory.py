@@ -1,6 +1,7 @@
 from data_provider.data_loader import Dataset_ETT_hour, Dataset_ETT_minute, Dataset_Custom, Dataset_M4, PSMSegLoader, \
     MSLSegLoader, SMAPSegLoader, SMDSegLoader, SWATSegLoader, UEAloader
 from data_provider.uea import collate_fn
+import torch
 from torch.utils.data import DataLoader
 
 data_dict = {
@@ -84,11 +85,20 @@ def data_provider(args, flag, vali=False):
             seasonal_patterns=args.seasonal_patterns,
             percent=args.percent
         )
+        if args.task_name == 'long_term_forecast':
+            shuffle_flag = flag == 'train'
+            drop_last = False
+            stride = args.window_stride
+            sampler = range(0, len(data_set), stride)
+            if shuffle_flag:
+                sampler = torch.utils.data.SubsetRandomSampler(sampler)
+        else:
+            sampler = None
         print(flag, len(data_set))
         data_loader = DataLoader(
             data_set,
             batch_size=batch_size,
-            shuffle=shuffle_flag,
+            sampler=sampler, shuffle=shuffle_flag and sampler is None,
             num_workers=args.num_workers,
             drop_last=drop_last)
         return data_set, data_loader

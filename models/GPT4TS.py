@@ -4,14 +4,7 @@ import torch
 import torch.nn as nn
 from torch import optim
 import torch.nn.functional as F
-from transformers.models.gpt2.modeling_gpt2 import GPT2Model
-from transformers import BertTokenizer, BertModel
-from einops import rearrange
-from transformers.models.gpt2.configuration_gpt2 import GPT2Config
-from peft import get_peft_config, get_peft_model, get_peft_model_state_dict, LoraConfig, TaskType
-from models.GPT2_arch import AccustumGPT2Model
 from models.Attention import MultiHeadAttention
-from transformers import AutoTokenizer
 
 from .Embed import DataEmbedding
     
@@ -25,16 +18,11 @@ class Encoder_PCA(nn.Module):
 
         self.cross_attention = nn.MultiheadAttention(embed_dim=hidden_dim, num_heads=num_heads)
         
-        self.word_embedding = word_embedding.T
+        self.register_buffer("word_embedding", word_embedding.T, persistent=False)
         
     def forward(self, x):
         # print('Encoder_PCA')
         B = x.shape[0]
-        if self.word_embedding.ndim == 2:
-            self.word_embedding = self.word_embedding.repeat(B, 1, 1)
-        elif self.word_embedding.shape[0] != B:
-            self.word_embedding = self.word_embedding[0].repeat(B, 1, 1)
-            
         # print('x1' , x.shape )  ([256, 7, 96]) 
         x = self.linear(x)
         # print('x2' , x.shape ) ([256, 7, 768])
@@ -45,7 +33,7 @@ class Encoder_PCA(nn.Module):
         x_time = x
 
         q = x.transpose(0, 1)
-        k = v = self.word_embedding.transpose(0, 1)
+        k = v = self.word_embedding[:, None, :].expand(-1, B, -1)
         x, _ = self.cross_attention(q, k, v)
 
         x = x.transpose(0, 1)
@@ -149,15 +137,6 @@ class Model(nn.Module):
         super(Model, self).__init__()
         self.pred_len = configs.pred_len
         
-        peft_config = LoraConfig(
-            task_type=TaskType.CAUSAL_LM, 
-            inference_mode=False, 
-            r=configs.r,
-            lora_alpha=configs.lora_alpha,
-            lora_dropout=configs.lora_dropout,
-            target_modules=["c_attn"]
-        )
-
         self.task_name = configs.task_name
         self.is_first = True 
         self.log_fine_name = configs.log_fine_name
@@ -172,12 +151,18 @@ class Model(nn.Module):
             self.gpt2 = DINOv3Backbone(configs, device, is_text_stream=False)
             self.gpt2_text = DINOv3Backbone(configs, device, is_text_stream=True)
         else:
+            from models.GPT2_arch import AccustumGPT2Model
+            from transformers import GPT2Model, GPT2Config
             self.gpt2 = AccustumGPT2Model.from_pretrained('gpt2', output_attentions=True, output_hidden_states=True)  # loads a pretrained GPT-2 base model
             self.gpt2_text = AccustumGPT2Model.from_pretrained('gpt2', output_attentions=True, output_hidden_states=True)  # loads a pretrained GPT-2 base model
 
             self.gpt2.h = self.gpt2.h[:configs.gpt_layers]
             self.gpt2_text.h = self.gpt2_text.h[:configs.gpt_layers]
-            # self.gpt2 = get_peft_model(self.gpt2, peft_config)
+            if getattr(configs, 'lora', False):
+                from peft import LoraConfig, get_peft_model
+                config = LoraConfig(r=configs.r, lora_alpha=configs.lora_alpha,
+                                    lora_dropout=configs.lora_dropout, target_modules=["c_attn"])
+                self.gpt2 = get_peft_model(self.gpt2, config)
 
             for i, (name, param) in enumerate(self.gpt2.named_parameters()):
                 if 'ln' in name or 'wpe' in name or 'lora' in name:
@@ -196,7 +181,7 @@ class Model(nn.Module):
         print('model_id ' ,self.task_type  )
         print(f'[CALF Config] Backbone: {self.backbone_type} | Encoder: {self.encoder_type}')
 
-        word_embedding = torch.tensor(torch.load(configs.word_embedding_path)).to(device=device)
+        word_embedding = torch.as_tensor(torch.load(configs.word_embedding_path, map_location="cpu", weights_only=False), dtype=torch.float32).to(device=device)
                 
         if 'randomInit' in self.task_type and self.backbone_type == 'gpt2': 
             # torch.nn.init.xavier_uniform_(self.linear.weight)
@@ -268,7 +253,7 @@ class Model(nn.Module):
         
         # print('x0' ,x.shape)  torch.Size([256, 96, 7])
 
-        x = rearrange(x, 'b l m -> b m l')
+        x = x.transpose(1, 2)
         # print('x1' ,x.shape)  torch.Size([256, 7, 96])
                     
         #[256, 7, 768]   [256, 7, 768]
@@ -282,15 +267,15 @@ class Model(nn.Module):
             outputs_time = outputs_time1
             # print(outputs_time.shape , self.task_type )
             
-            # outputs_text += outputs_text1
+            # outputs_text = outputs_text + outputs_text1
             
             # [256, 7, 96] [256, 7, 96]
             outputs_time = self.out_layer(outputs_time[:, -M:, :])
             # outputs_text = self.out_layer(outputs_text[:, -M:, :])
 
             # [256, 96, 7]  [256, 96, 7]
-            outputs_time = rearrange(outputs_time, 'b m l -> b l m')
-            # outputs_text = rearrange(outputs_text, 'b m l -> b l m')
+            outputs_time = outputs_time.transpose(1, 2)
+            # outputs_text = outputs_text.transpose(1, 2)
             
             # outputs_text = outputs_text * stdev + means
             outputs_time = outputs_time * stdev + means
@@ -307,15 +292,15 @@ class Model(nn.Module):
             # print(outputs_time.shape , self.task_type )
             
             # outputs_text, _ = self.gpt2_text(inputs_embeds=outputs_text1)
-            # outputs_text += outputs_text1
+            # outputs_text = outputs_text + outputs_text1
             
             # [256, 7, 96] [256, 7, 96]
             outputs_time = self.out_layer(outputs_time[:, -M:, :])
             # outputs_text = self.out_layer(outputs_text[:, -M:, :])
 
             # [256, 96, 7]  [256, 96, 7]
-            outputs_time = rearrange(outputs_time, 'b m l -> b l m')
-            # outputs_text = rearrange(outputs_text, 'b m l -> b l m')
+            outputs_time = outputs_time.transpose(1, 2)
+            # outputs_text = outputs_text.transpose(1, 2)
             
             # outputs_text = outputs_text * stdev + means
             outputs_time = outputs_time * stdev + means
@@ -330,15 +315,15 @@ class Model(nn.Module):
             outputs_time  = self.basic_trsf(outputs_time1 )
             # print(outputs_time.shape , self.task_type )
             # outputs_text, _ = self.gpt2_text(inputs_embeds=outputs_text1)
-            # outputs_text += outputs_text1
+            # outputs_text = outputs_text + outputs_text1
             
             # [256, 7, 96] [256, 7, 96]
             outputs_time = self.out_layer(outputs_time[:, -M:, :])
             # outputs_text = self.out_layer(outputs_text[:, -M:, :])
 
             # [256, 96, 7]  [256, 96, 7]
-            outputs_time = rearrange(outputs_time, 'b m l -> b l m')
-            # outputs_text = rearrange(outputs_text, 'b m l -> b l m')
+            outputs_time = outputs_time.transpose(1, 2)
+            # outputs_text = outputs_text.transpose(1, 2)
             
             # outputs_text = outputs_text * stdev + means
             outputs_time = outputs_time * stdev + means
@@ -349,15 +334,15 @@ class Model(nn.Module):
                 'intermidiate_text':None,
             }
         
-        if 'ori' in self.task_type:
+        if 'randomInit' not in self.task_type:
             if self.is_first : print('Orig--' ,self.task_type) ; self.is_first = False 
             outputs_time, intermidiate_feat_time = self.gpt2(inputs_embeds=outputs_time1)
             # print(outputs_time.shape , self.task_type )
             
             outputs_text, intermidiate_feat_text = self.gpt2_text(inputs_embeds=outputs_text1)
             # residue connection
-            outputs_time += outputs_time1
-            outputs_text += outputs_text1
+            outputs_time = outputs_time + outputs_time1
+            outputs_text = outputs_text + outputs_text1
 
             intermidiate_feat_time = tuple([self.time_proj[idx](feat) for idx, feat in enumerate(list(intermidiate_feat_time))])
             intermidiate_feat_text = tuple([self.text_proj[idx](feat) for idx, feat in enumerate(list(intermidiate_feat_text))])
@@ -367,8 +352,8 @@ class Model(nn.Module):
             outputs_text = self.out_layer(outputs_text[:, -M:, :])
             
             # [256, 96, 7]  [256, 96, 7]
-            outputs_time = rearrange(outputs_time, 'b m l -> b l m')
-            outputs_text = rearrange(outputs_text, 'b m l -> b l m')
+            outputs_time = outputs_time.transpose(1, 2)
+            outputs_text = outputs_text.transpose(1, 2)
             
             outputs_text = outputs_text * stdev + means
             outputs_time = outputs_time * stdev + means
@@ -384,8 +369,8 @@ class Model(nn.Module):
             outputs_time = self.gpt2(inputs_embeds=outputs_time1).last_hidden_state
             # outputs_text, intermidiate_feat_text = self.gpt2_text(inputs_embeds=outputs_text1)
             # residue connection
-            outputs_time += outputs_time1
-            # outputs_text += outputs_text1
+            outputs_time = outputs_time + outputs_time1
+            # outputs_text = outputs_text + outputs_text1
 
             # intermidiate_feat_time = tuple([self.time_proj[idx](feat) for idx, feat in enumerate(list(intermidiate_feat_time))])
             # intermidiate_feat_text = tuple([self.text_proj[idx](feat) for idx, feat in enumerate(list(intermidiate_feat_text))])
@@ -395,8 +380,8 @@ class Model(nn.Module):
             # outputs_text = self.out_layer(outputs_text[:, -M:, :])
 
             # [256, 96, 7]  [256, 96, 7]
-            outputs_time = rearrange(outputs_time, 'b m l -> b l m')
-            # outputs_text = rearrange(outputs_text, 'b m l -> b l m')
+            outputs_time = outputs_time.transpose(1, 2)
+            # outputs_text = outputs_text.transpose(1, 2)
             
             # outputs_text = outputs_text * stdev + means
             outputs_time = outputs_time * stdev + means
@@ -411,15 +396,15 @@ class Model(nn.Module):
     def classification(self, x):
         B, L, M = x.shape
 
-        x = rearrange(x, 'b l m -> b m l')
+        x = x.transpose(1, 2)
 
         outputs_time1, outputs_text1 = self.in_layer(x)
         
         outputs_time, intermidiate_feat_time = self.gpt2(inputs_embeds=outputs_time1)
         outputs_text, intermidiate_feat_text = self.gpt2_text(inputs_embeds=outputs_text1)
         
-        outputs_time += outputs_time1
-        outputs_text += outputs_text1
+        outputs_time = outputs_time + outputs_time1
+        outputs_text = outputs_text + outputs_text1
         
         intermidiate_feat_time = tuple([self.time_proj[idx](feat) for idx, feat in enumerate(list(intermidiate_feat_time))])
         intermidiate_feat_text = tuple([self.text_proj[idx](feat) for idx, feat in enumerate(list(intermidiate_feat_text))])
@@ -447,15 +432,15 @@ class Model(nn.Module):
         stdev = torch.sqrt(torch.sum(x**2, dim=1) / torch.sum(mask == 1, dim=1) + 1e-5).unsqueeze(1).detach()
         x /= stdev
 
-        x = rearrange(x, 'b l m -> b m l')
+        x = x.transpose(1, 2)
 
         outputs_time1, outputs_text1 = self.in_layer(x)
 
         outputs_time, intermidiate_feat_time = self.gpt2(inputs_embeds=outputs_time1)
         outputs_text, intermidiate_feat_text = self.gpt2_text(inputs_embeds=outputs_text1)
         # residue connection
-        outputs_time += outputs_time1
-        outputs_text += outputs_text1
+        outputs_time = outputs_time + outputs_time1
+        outputs_text = outputs_text + outputs_text1
         
         intermidiate_feat_time = tuple([self.time_proj[idx](feat) for idx, feat in enumerate(list(intermidiate_feat_time))])
         intermidiate_feat_text = tuple([self.text_proj[idx](feat) for idx, feat in enumerate(list(intermidiate_feat_text))])
@@ -463,8 +448,8 @@ class Model(nn.Module):
         outputs_time = self.out_layer(outputs_time)
         outputs_text = self.out_layer(outputs_text)
 
-        outputs_time = rearrange(outputs_time, 'b m l -> b l m')
-        outputs_text = rearrange(outputs_text, 'b m l -> b l m')
+        outputs_time = outputs_time.transpose(1, 2)
+        outputs_text = outputs_text.transpose(1, 2)
 
         outputs_text = outputs_text * stdev + means
         outputs_time = outputs_time * stdev + means
@@ -484,15 +469,15 @@ class Model(nn.Module):
         stdev = torch.sqrt(torch.var(x, dim=1, keepdim=True, unbiased=False) + 1e-5).detach() 
         x /= stdev
 
-        x = rearrange(x, 'b l m -> b m l')
+        x = x.transpose(1, 2)
 
         outputs_time1, outputs_text1 = self.in_layer(x)
 
         outputs_time, intermidiate_feat_time = self.gpt2(inputs_embeds=outputs_time1)
         outputs_text, intermidiate_feat_text = self.gpt2_text(inputs_embeds=outputs_text1)
         # residue connection
-        outputs_time += outputs_time1
-        outputs_text += outputs_text1
+        outputs_time = outputs_time + outputs_time1
+        outputs_text = outputs_text + outputs_text1
         
         intermidiate_feat_time = tuple([self.time_proj[idx](feat) for idx, feat in enumerate(list(intermidiate_feat_time))])
         intermidiate_feat_text = tuple([self.text_proj[idx](feat) for idx, feat in enumerate(list(intermidiate_feat_text))])
@@ -500,8 +485,8 @@ class Model(nn.Module):
         outputs_time = self.out_layer(outputs_time)
         outputs_text = self.out_layer(outputs_text)
 
-        outputs_time = rearrange(outputs_time, 'b m l -> b l m')
-        outputs_text = rearrange(outputs_text, 'b m l -> b l m')
+        outputs_time = outputs_time.transpose(1, 2)
+        outputs_text = outputs_text.transpose(1, 2)
 
         outputs_text = outputs_text * stdev + means
         outputs_time = outputs_time * stdev + means
@@ -593,7 +578,7 @@ class Model(nn.Module):
             # [256, 7, 96] [256, 7, 96]
             outputs_time = self.out_layer(outputs_time[:, -M:, :])
             # [256, 96, 7]  [256, 96, 7]
-            outputs_time = rearrange(outputs_time, 'b m l -> b l m')
+            outputs_time = outputs_time.transpose(1, 2)
             outputs_time = outputs_time * stdev + means
             return {
                 'outputs_text': None,

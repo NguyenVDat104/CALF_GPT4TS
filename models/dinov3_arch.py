@@ -146,7 +146,7 @@ class DINOv3Backbone(nn.Module):
     """
     DINO-V3 Backbone adapter for CALF.
     Attempts to load pretrained weights from Hugging Face Hub (e.g. facebook/dinov3-* or dinov2-*).
-    If offline or gated, gracefully falls back to CustomDINOv3ViT with zero interruption.
+    Only explicit offline mode uses CustomDINOv3ViT.
     """
     def __init__(self, configs, device, is_text_stream: bool = False):
         super(DINOv3Backbone, self).__init__()
@@ -162,19 +162,20 @@ class DINOv3Backbone(nn.Module):
             try:
                 from transformers import AutoModel, AutoConfig
                 print(f"[CALF DINO-V3] Attempting to load pretrained weights for '{self.model_name}'...")
-                hf_config = AutoConfig.from_pretrained(self.model_name, trust_remote_code=True)
-                hf_model = AutoModel.from_pretrained(self.model_name, config=hf_config, trust_remote_code=True)
+                hf_config = AutoConfig.from_pretrained(self.model_name)
+                hf_model = AutoModel.from_pretrained(self.model_name, config=hf_config)
                 
-                # Check if HuggingFace ViT has encoder layers
-                if hasattr(hf_model, 'encoder') and hasattr(hf_model.encoder, 'layer'):
-                    self.vit = hf_model
-                    self.is_hf = True
-                    loaded_hf = True
-                    print(f"[CALF DINO-V3] Successfully loaded HuggingFace DINO-V3 checkpoint: {self.model_name}")
-            except Exception as e:
-                print(f"[CALF DINO-V3 Note] Could not load HuggingFace checkpoint '{self.model_name}' ({e}).")
-                print(f"[CALF DINO-V3 Note] Initializing Standalone Pure-PyTorch DINO-V3 ViT architecture (offline/fallback mode).")
-                loaded_hf = False
+                import inspect
+                if "inputs_embeds" not in inspect.signature(hf_model.forward).parameters:
+                    raise TypeError("The checkpoint does not accept CALF channel tokens")
+                self.vit = hf_model
+                self.is_hf = True
+                loaded_hf = True
+            except Exception as exc:
+                raise RuntimeError(
+                    "Pretrained backbone unavailable or incompatible. "
+                    "Use --dinov3_pretrained 0 explicitly to train CustomDINOv3ViT."
+                ) from exc
 
         if not loaded_hf:
             self.is_hf = False
@@ -189,17 +190,8 @@ class DINOv3Backbone(nn.Module):
 
     def forward(self, inputs_embeds: torch.Tensor) -> Tuple[torch.Tensor, Tuple[torch.Tensor, ...]]:
         if self.is_hf:
-            try:
-                # HF models forward with inputs_embeds or hidden_states
-                outputs = self.vit(inputs_embeds=inputs_embeds, output_hidden_states=True)
-                last_hidden = outputs.last_hidden_state
-                # Slice hidden states to requested layer count
-                hidden_states = outputs.hidden_states[:self.num_layers + 1]
-                return last_hidden, hidden_states
-            except Exception:
-                # Fallback to internal custom forward if HF input schema differs
-                pass
-
+            outputs = self.vit(inputs_embeds=inputs_embeds, output_hidden_states=True)
+            return outputs.last_hidden_state, outputs.hidden_states[:self.num_layers + 1]
         return self.vit(inputs_embeds)
 
 
