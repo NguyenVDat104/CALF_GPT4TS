@@ -53,7 +53,7 @@ Chạy `python export_demo.py` sau khi huấn luyện để xuất hai đầu ra
 
 Render chạy một tiến trình Uvicorn theo `render.yaml` hoặc dùng Dockerfile. Kiểm tra `GET /api/series` có mô hình với `runtime=onnx`, sau đó gửi `POST /api/forecast` với JSON `{"backbone":"dinov3"}`. Kết quả phải có 96 điểm và `checkpoint=BTC15_ori`. Chỉ kiểm tra `/health` chưa đủ để xác nhận suy luận hoạt động.
 
-Khi cần giữ kín trọng số, gắn thư mục chứa ba tệp tại đường dẫn riêng trên máy chủ và đặt `CALF_DEMO_DIR` bằng đường dẫn đó. Git mặc định bỏ qua `demo/BTC15_ori/`. Docker build từ máy có sẵn thư mục này sẽ đóng gói cả trọng số. Chỉ chia sẻ image đó nếu muốn phân phối mô hình. Tệp `demo/btc-report.json` chỉ chứa kết quả và thông tin đánh giá.
+Repo và Docker image phân phối công khai bản ONNX của BTC15_ori. Không cần tải checkpoint PyTorch khi chạy demo. Để dùng mô hình riêng, gắn thư mục chứa ba tệp tại đường dẫn riêng trên máy chủ và đặt `CALF_DEMO_DIR` bằng đường dẫn đó. Tệp `demo/btc-report.json` chỉ chứa kết quả và thông tin đánh giá.
 
 ## Kết quả đo trên CPU
 

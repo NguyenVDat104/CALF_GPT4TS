@@ -1,0 +1,27 @@
+{
+  "columns": [
+    "close"
+  ],
+  "mean": [
+    73786.71245892963
+  ],
+  "scale": [
+    18173.230707834035
+  ],
+  "args": {
+    "model_id": "BTC15_ori",
+    "data_path": "BTCUSDT_15m_calf.csv",
+    "seq_len": 96,
+    "pred_len": 96,
+    "backbone": "dinov3",
+    "encoder": "pca",
+    "distill_loss": "cosine",
+    "feature_w": 0.01,
+    "dinov3_pretrained": 0,
+    "data": "custom",
+    "task_name": "long_term_forecast"
+  },
+  "sha256": "206a31c5c38358e0df14be0dd96717b726fd97f2317b753faefdccd6914cde57",
+  "runtime": "onnx",
+  "model_sha256": "f58a0823734a5341e03f7d2de973a4a3a10c2d8cd4fbd15e2b5f57eddf9927d6"
+}

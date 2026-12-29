@@ -19,7 +19,10 @@ data/
 
 # Model Checkpoints & Large weights
 checkpoints/
-demo/BTC15_ori/
+demo/BTC15_ori/*
+!demo/BTC15_ori/model.onnx
+!demo/BTC15_ori/config.json
+!demo/BTC15_ori/evaluation.json
 *.pth
 *.pt
 !wte_pca_500.pt

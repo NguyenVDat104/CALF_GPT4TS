@@ -32,6 +32,7 @@ jobs:
 
       - name: Run Pytest Test Suite (AI Quality & Security Tests)
         run: |
+          test -s demo/BTC15_ori/model.onnx
           python -m pytest tests/ test_server.py -v
 
   # =========================================================================
