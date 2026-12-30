@@ -1,0 +1,31 @@
+{
+  "columns": [
+    "close"
+  ],
+  "mean": [
+    73784.40955537459
+  ],
+  "scale": [
+    18169.448673379804
+  ],
+  "args": {
+    "model_id": "BTC_1h",
+    "data_path": "BTCUSDT_1h_calf.csv",
+    "seq_len": 96,
+    "pred_len": 24,
+    "backbone": "dinov3",
+    "encoder": "pca",
+    "distill_loss": "cosine",
+    "feature_w": 0.01,
+    "dinov3_pretrained": 0,
+    "data": "custom",
+    "task_name": "long_term_forecast",
+    "freq": "1h",
+    "d_model": 192,
+    "window_stride": 24,
+    "train_epochs": 3
+  },
+  "sha256": "81538040b5d7384f0e1b77e2e93e9a067dd7642c9e32561999314e3292cbb223",
+  "runtime": "onnx",
+  "model_sha256": "0456ef06ae5f377d96edf6974e26a031a79ec8263026ab02a0451fdd5ff76b9f"
+}

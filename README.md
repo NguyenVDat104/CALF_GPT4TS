@@ -10,11 +10,25 @@ Dự báo chuỗi thời gian bằng GPT4TS/CALF. Dashboard FastAPI đọc các 
 
 ![Dashboard CALF](assets/calf-studio.png)
 
-## Trình diễn BTC/USDT
+## Trình diễn BTC/USDT và ETH/USDT
+
+Chọn một trong năm nút thị trường phía trên biểu đồ. Giao diện tự chọn cột `close`, nạp đúng mô hình và cập nhật độ dài lịch sử, thời gian dự báo và báo cáo. Mỗi mô hình có trọng số và bộ chuẩn hóa riêng. Bảng dưới dùng MAE tính bằng USDT trên các cửa sổ test không chồng lấn của từng khung.
+
+| Cặp và khung nến | Số nến | Lịch sử → dự báo | Cửa sổ test | MAE CALF | MAE Naive |
+|---|---:|---:|---:|---:|---:|
+| BTC/USDT 15 phút | 70.177 | 96 → 96 | 146 | 1.054,22 | 982,15 |
+| BTC/USDT 1 giờ | 17.544 | 96 → 24 | 146 | 1.419,25 | 1.022,94 |
+| BTC/USDT 4 giờ | 4.386 | 42 → 6 | 146 | 1.465,52 | 1.114,04 |
+| BTC/USDT 1 ngày | 731 | 28 → 7 | 20 | 3.883,53 | 3.034,62 |
+| ETH/USDT 1 giờ | 17.544 | 96 → 24 | 146 | 87,62 | 58,82 |
+
+Các tệp mới trong `datasets/demo/` dùng nến đủ kỳ từ đầu 2024 đến hết 2025 theo UTC. Ba khung BTC gộp từ nến 15 phút, bỏ nến lẻ lúc 00:00 ngày 01/01/2026. ETH dùng [kho nến Spot của Binance](https://data.binance.vision/?prefix=data/spot/monthly/klines/ETHUSDT/1h/). Naive có MAE thấp hơn CALF ở cả năm cấu hình. Các khung trong ngày dự báo 24 giờ, khung ngày dự báo 7 ngày.
+
+### Ví dụ với BTC/USDT 15 phút
 
 **Nhận biết chế độ.** Nhãn **ONNX Runtime** hoặc **PyTorch** cho biết máy chủ có thể chạy CALF trực tiếp. Khi không có trọng số, **CALF · Kết quả đã lưu** cho phép xem hai lần chạy thật đã xuất bằng `python record_demo.py`. Khi đó chọn **Xem kết quả đã lưu** thay cho **Chạy dự báo**. API dự báo CALF vẫn trả HTTP 409 nếu thiếu mô hình. Naive chạy trực tiếp ở cả hai chế độ.
 
-1. Mở [CALF Studio trên Render](https://calf-gpt4ts.onrender.com/) hoặc bản chạy trên máy. Nhấn **Demo BTC/USDT** để chọn lại cột `close`, 96 nến lịch sử và 96 nến dự báo. Kiểm tra tên mô hình và bộ suy luận dưới ô **Mô hình**.
+1. Mở [CALF Studio trên Render](https://calf-gpt4ts.onrender.com/) hoặc bản chạy trên máy. Nhấn **Đặt lại** để chọn lại cột `close`, 96 nến lịch sử và 96 nến dự báo. Kiểm tra tên mô hình và bộ suy luận dưới ô **Mô hình**.
 2. Ở **Kiểm thử lịch sử**, so sánh dự báo CALF với giá đóng cửa thật và đường Naive. Bật thêm Teacher hoặc dải sai số 95% ở chú thích biểu đồ. Cửa sổ cuối có MAE khoảng 419,39 USDT với CALF.
 3. Mở **Đánh giá** để xem 146 cửa sổ test. Chỉ số ở đây tổng hợp nhiều giai đoạn nên khác chỉ số của riêng cửa sổ cuối. Naive có MAE thấp hơn trên tập test này.
 4. Chọn **Dự báo tương lai** và **Chạy dự báo**. CSV lưu nến 15 phút từ [Binance Spot](https://github.com/binance/binance-public-data) tới 00:00 UTC ngày 01/01/2026. Dự báo bao phủ 00:15 ngày 01/01 đến 00:00 ngày 02/01/2026 UTC. Đây là 24 giờ sau mốc cuối tệp, không phải giá trực tuyến.
@@ -46,6 +60,18 @@ Lệnh đầu huấn luyện lại khi chưa có checkpoint. Dùng `--is_trainin
 - `config.json` lưu cấu hình, thứ tự biến, scaler và SHA-256 của CSV. Khi so sánh, cả LF và CRLF được chấp nhận. Nếu giá trị trong CSV thay đổi, checkpoint này không còn được chọn tự động.
 - `history.json` lưu loss train và MSE validation. `metrics.json` dùng thang chuẩn hóa. `evaluation.json` dùng đơn vị gốc.
 - Chỉ dùng checkpoint và embedding cục bộ đáng tin cậy. Git bỏ qua thư mục `checkpoints/`.
+
+## Tái lập bốn mô hình bổ sung
+
+Sau khi cài thư viện huấn luyện và tải PCA, chạy các lệnh dưới đây. Bước đầu chỉ cần khi muốn dựng lại CSV, cần Internet để tải ETH và kiểm tra SHA-256 của từng tệp tháng. Dữ liệu và trọng số ONNX đã có trong repo, web không cần chạy lại ba lệnh này.
+
+```powershell
+python prepare_markets.py
+python train_markets.py
+python export_demo.py --markets
+```
+
+Bốn mô hình dùng CustomDINOv3ViT với chiều ẩn 192 và cross-attention nhận đủ 768 chiều PCA. Từng mô hình học 3 epoch trên CPU với seed 2021, chọn checkpoint theo MSE validation, rồi xuất ra thư mục riêng dưới `demo/`. Cấu hình nằm trong `markets.py`. Lệnh xuất so sánh cả hai đầu ra với PyTorch trước khi lưu. Khi gọi `POST /api/forecast`, chỉ cần gửi ví dụ `{"dataset":"ETHUSDT_1h_calf.csv","mode":"future"}`. Nếu chỉ định độ dài khác cấu hình, API từ chối dùng sai checkpoint.
 
 ## Gói suy luận cho Render
 

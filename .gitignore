@@ -13,9 +13,14 @@ ENV/
 .idea/
 
 # Datasets
-datasets/
+datasets/*
+!datasets/demo/
 data/
 *.csv
+!datasets/demo/BTCUSDT_1h_calf.csv
+!datasets/demo/BTCUSDT_4h_calf.csv
+!datasets/demo/BTCUSDT_1d_calf.csv
+!datasets/demo/ETHUSDT_1h_calf.csv
 
 # Model Checkpoints & Large weights
 checkpoints/

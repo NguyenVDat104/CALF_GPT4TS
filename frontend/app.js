@@ -23,6 +23,15 @@ const runLabel=()=>isReport()?t('Xem kết quả đã lưu','View saved results'
 const future=()=>$('mode').value==='future';
 const notify=msg=>{$('notice').hidden=!msg;$('notice').textContent=msg};
 const demoDataset='BTCUSDT_15m_calf.csv';
+$('demo').textContent=t('Đặt lại','Reset');
+$('markets').ariaLabel=t('Thị trường và khung thời gian','Markets and timeframes');
+const datasetInfo=()=>catalog.find(d=>d.id===$('dataset').value);
+const pairLabel=d=>d.pair.replace(/USDT$/,'/USDT');
+const intervalLabel=d=>({
+  '15m':t('15 phút','15 min'),'1h':t('1 giờ','1 hour'),
+  '4h':t('4 giờ','4 hours'),'1d':t('1 ngày','1 day')
+})[d.interval];
+const datasetLabel=d=>d.pair?pairLabel(d)+' · '+intervalLabel(d):d.name.replace('_calf.csv','');
 if(!['localhost','127.0.0.1','[::1]'].includes(location.hostname)){
   $('uploadNote').textContent=t('CSV tải lên có thể được người khác xem. Chỉ dùng dữ liệu công khai.','Uploads may be visible to others. Use public data only.');
   $('uploadNote').hidden=false;
@@ -45,14 +54,23 @@ async function init(selected){
     catalog=(await api('datasets')).datasets;
     $('demo').disabled=!catalog.some(d=>d.id===demoDataset);
     $('status').textContent=t('Đã kết nối','Connected'); $('status').className='ok';
-    $('dataset').replaceChildren(...catalog.map(d=>new Option(d.name.replace('_calf.csv',''),d.id)));
+    $('dataset').replaceChildren(...catalog.map(d=>new Option(datasetLabel(d),d.id)));
+    $('markets').replaceChildren(...catalog.filter(d=>d.pair).map(d=>{
+      const button=document.createElement('button'),time=document.createElement('span');
+      button.value=d.id;
+      time.textContent=intervalLabel(d);
+      button.append(pairLabel(d),time);
+      button.onclick=()=>{$('dataset').value=d.id;return datasetChanged()};
+      return button;
+    }));
     if(selected) $('dataset').value=selected;
     if(!catalog.length) throw Error(t('Chưa có CSV hợp lệ','No valid CSV'));
     await datasetChanged();
   }catch(e){notify(e.message)}
 }
 async function datasetChanged(){
-  const d=catalog.find(d=>d.id===$('dataset').value);
+  const d=datasetInfo();
+  for(const button of $('markets').children)button.setAttribute('aria-pressed',String(button.value===d.id));
   $('variable').replaceChildren(...d.variables.map(c=>new Option(c,c)));
   $('variable').value=d.default_var;
   await refresh();
@@ -73,7 +91,7 @@ async function refresh(){
       $('model').prepend(new Option(t('CALF · Kết quả đã lưu','CALF · Saved results'),'report'));
       $('model').value='report';
     }
-    $('symbol').textContent=$('dataset').value.replace(/(_calf)?\.csv$/i,'').replace('BTCUSDT_','BTC/USDT · ')+' · '+$('variable').value;
+    $('symbol').textContent=datasetLabel(datasetInfo())+' · '+$('variable').value;
     $('price').textContent=fmt(data.values.at(-1));
     const caption=document.createElement('small');
     caption.textContent=t('Mốc cuối CSV ','Last CSV record ')+data.dates.at(-1)+'  ·  '+fmt(data.count)+t(' dòng',' rows');
@@ -124,8 +142,8 @@ function setView(evaluation){
 function render(){
   lines=[actual];
   const calf=!!choice()||isReport();
-  const isBTC=$('dataset').value===demoDataset;
-  const description=isBTC?t('Binance Spot · Nến 15 phút · UTC · Dữ liệu lịch sử','Binance Spot · 15 min candles · UTC · Historical data'):t('Dữ liệu từ CSV','CSV data');
+  const market=datasetInfo();
+  const description=market.pair?t('Binance Spot · UTC · Dữ liệu lịch sử','Binance Spot · UTC · Historical data'):t('Dữ liệu từ CSV','CSV data');
   $('context').textContent=description;
   if(result){
     $('context').textContent+=' · '+(future()?t('Sau mốc cuối CSV','After CSV end'):t('Kiểm thử','Backtest'))+' '+result.timestamps[0]+' → '+result.timestamps.at(-1);
@@ -150,7 +168,7 @@ function render(){
   const metrics=['MAE','RMSE','MAPE (%)','MDA (%)'];
   if(view){
     const ev=isReport()?series.recording.evaluation:choice()?.evaluation,score=ev?.variables[$('variable').value];
-    $('resultTitle').textContent=t('Đánh giá tập test','Test evaluation');
+    $('resultTitle').textContent=t('Đánh giá tập test','Test evaluation')+' · '+datasetLabel(market);
     if(!score){area.textContent=t('Chưa có báo cáo cho cấu hình này.','No report for this configuration.');return}
     area.style.display='block';
     area.textContent=ev.test_windows+t(' cửa sổ không chồng lấn · Độ phủ thực tế ',' non-overlapping windows · Actual coverage ')+fmt(score.coverage*100)+'%';
@@ -161,7 +179,9 @@ function render(){
   }else if(result){
     const r=result;
     area.style.display='';
-    $('resultTitle').textContent=(future()?t('Dự báo sau mốc cuối','After the last observation'):t('Kiểm thử lịch sử','Backtest'))+' · '+r.prediction.length+t(' bước',' steps')+' · '+(calf?'CALF':'Naive');
+    const hours=({'15m':.25,'1h':1,'4h':4,'1d':24})[market.interval]*r.prediction.length;
+    const duration=hours?(market.interval==='1d'?hours/24+t(' ngày',' days'):hours+t(' giờ',' hours')):null;
+    $('resultTitle').textContent=(future()?t('Dự báo sau mốc cuối','After the last observation'):t('Kiểm thử lịch sử','Backtest'))+' · '+r.prediction.length+t(' bước',' steps')+(duration?' ('+duration+')':'')+' · '+(calf?'CALF':'Naive');
     if(future())area.textContent=t('CSV chưa có giá trị thực tế cho khoảng này nên chưa thể tính sai số.','No observations in the CSV for this interval, so errors are unavailable.');
     if(r.metrics)keys.forEach((key,i)=>{
       const el=document.createElement('div'),title=document.createElement('small'),val=document.createElement('b');
@@ -244,7 +264,8 @@ document.querySelectorAll('[data-range]').forEach(btn=>{
 $('export').onclick=()=>{
   const content=rows.map(row=>row.map(v=>'"'+String(v??'').replaceAll('"','""')+'"').join(',')).join('\r\n');
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\uFEFF',content],{type:'text/csv'}));
-  a.download='CALF-'+(isReport()?'saved-':'')+(view?'test':$('mode').value)+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  const d=datasetInfo();
+  a.download='CALF-'+(d.pair?d.pair+'-'+d.interval+'-':'')+(isReport()?'saved-':'')+(view?'test':$('mode').value)+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 };
 $('upload').onclick=()=>$('file').click();
 $('demo').onclick=async()=>{

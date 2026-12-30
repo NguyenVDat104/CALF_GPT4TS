@@ -1,4 +1,5 @@
 import hashlib
+import shutil
 
 import numpy as np
 import pytest
@@ -6,6 +7,7 @@ from fastapi.testclient import TestClient
 
 import forecasting
 import server
+from markets import MARKETS
 
 
 def test_csv_identity():
@@ -22,6 +24,10 @@ def demo(monkeypatch, tmp_path):
     monkeypatch.setattr(forecasting, "CHECKPOINTS", tmp_path / "missing")
     path = server.CUSTOM_DATASETS_DIR / server.DEFAULT
     path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
+    folder = tmp_path / "demo"
+    folder.mkdir()
+    for market in MARKETS.values():
+        shutil.copyfile(forecasting.ROOT / "datasets/demo" / market.filename, folder / market.filename)
     return TestClient(server.app)
 
 
@@ -74,3 +80,40 @@ def test_report_is_not_live_inference(demo, monkeypatch, tmp_path):
         assert len(saved[mode]["prediction"]) == 96
         assert demo.post("/api/forecast", json={"mode": mode}).status_code == 409
     assert demo.get("/api/series?variable=open").json()["recording"] is None
+
+
+def test_market_catalog(demo):
+    catalog = demo.get("/api/datasets").json()["datasets"]
+    assert [d["id"] for d in catalog] == list(server.BY_FILE)
+    assert [d["interval"] for d in catalog] == ["15m", "1h", "4h", "1d", "1h"]
+    assert all(d["default_var"] == "close" for d in catalog)
+
+
+@pytest.mark.parametrize("model_id,market", MARKETS.items())
+def test_market_forecast(demo, model_id, market):
+    req = {"dataset": market.filename}
+    series = demo.get("/api/series", params=req).json()
+    assert series["count"] == {"1h": 17544, "4h": 4386, "1d": 731}[market.interval]
+    [model] = series["models"]
+    assert model["runtime"] == "onnx" and model["id"] == model_id
+    assert (model["seq_len"], model["pred_len"]) == (market.length, market.horizon)
+    assert model["evaluation"]["test_windows"] == int(series["count"] * .2) // market.horizon
+    assert not series["recording"]
+    for mode in ("backtest", "future"):
+        response = demo.post("/api/forecast", json={**req, "mode": mode})
+        assert response.status_code == 200, response.text
+        data = response.json()["data"]
+        assert data["checkpoint"] == model_id and data["runtime"] == "onnx"
+        assert len(data["prediction"]) == len(data["teacher_guidance"]) == market.horizon
+        assert np.ptp(data["prediction"]) > 0
+        assert data["margin"] > 0
+        if mode == "backtest":
+            assert data["ground_truth"] == series["values"][-market.horizon:]
+            assert data["timestamps"] == series["dates"][-market.horizon:]
+            assert np.isfinite(data["metrics"]["mae"])
+        else:
+            assert data["metrics"] is None and data["ground_truth"] is None
+            assert data["timestamps"][0].startswith("2026-01-01")
+    for bad in ({"checkpoint": "BTC15_ori"}, {"pred_len": 96}, {"variable": "open"}):
+        assert demo.post("/api/forecast", json={**req, **bad}).status_code == 409
+    assert not demo.get("/api/series", params={**req, "variable": "volume"}).json()["models"]

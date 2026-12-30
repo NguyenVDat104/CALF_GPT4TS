@@ -10,6 +10,8 @@ from threading import Lock
 
 import numpy as np
 
+from markets import MARKETS
+
 ROOT = Path(__file__).resolve().parent
 CHECKPOINTS = ROOT / "checkpoints"
 DEMO = Path(os.environ.get("CALF_DEMO_DIR", ROOT / "demo" / "BTC15_ori"))
@@ -37,8 +39,10 @@ def runs(include_demo=True):
             yield config.parent, meta
         except (OSError, ValueError, KeyError):
             continue
-    if include_demo and (DEMO / "model.onnx").is_file():
-        yield DEMO, json.loads((DEMO / "config.json").read_text())
+    if include_demo:
+        for folder in [DEMO, *(ROOT / "demo" / name for name in MARKETS)]:
+            if (folder / "model.onnx").is_file():
+                yield folder, json.loads((folder / "config.json").read_text())
 
 
 @lru_cache(maxsize=1)

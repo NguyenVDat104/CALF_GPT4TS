@@ -1,3 +1,4 @@
 wte_pca_500.pt filter=lfs diff=lfs merge=lfs -text
 demo/**/*.onnx binary
 datasets/custom/BTCUSDT_15m_calf.csv text eol=lf
+datasets/demo/*.csv text eol=lf

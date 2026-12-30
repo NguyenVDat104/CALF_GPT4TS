@@ -1,0 +1,31 @@
+{
+  "columns": [
+    "close"
+  ],
+  "mean": [
+    2863.5964030944624
+  ],
+  "scale": [
+    612.0127131121923
+  ],
+  "args": {
+    "model_id": "ETH_1h",
+    "data_path": "ETHUSDT_1h_calf.csv",
+    "seq_len": 96,
+    "pred_len": 24,
+    "backbone": "dinov3",
+    "encoder": "pca",
+    "distill_loss": "cosine",
+    "feature_w": 0.01,
+    "dinov3_pretrained": 0,
+    "data": "custom",
+    "task_name": "long_term_forecast",
+    "freq": "1h",
+    "d_model": 192,
+    "window_stride": 24,
+    "train_epochs": 3
+  },
+  "sha256": "642b68a5a7ce6ceb55fc77551c7a85775b26bfb389f94bf1b008da8ede1591eb",
+  "runtime": "onnx",
+  "model_sha256": "e1141c0792bbb5a8e99262222ea0891f37dca4af7523e84b86df01b9916a3eb3"
+}

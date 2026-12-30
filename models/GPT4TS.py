@@ -16,7 +16,11 @@ class Encoder_PCA(nn.Module):
         encoder_layer = nn.TransformerEncoderLayer(d_model=hidden_dim, nhead=num_heads)
         self.transformer_encoder = nn.TransformerEncoder(encoder_layer, num_layers=num_encoder_layers)
 
-        self.cross_attention = nn.MultiheadAttention(embed_dim=hidden_dim, num_heads=num_heads)
+        # A compact time stream can still attend to all 768 PCA coordinates.
+        self.cross_attention = nn.MultiheadAttention(
+            embed_dim=hidden_dim, num_heads=num_heads,
+            kdim=word_embedding.shape[0], vdim=word_embedding.shape[0],
+        )
         
         self.register_buffer("word_embedding", word_embedding.T, persistent=False)
         

@@ -146,8 +146,13 @@ if __name__ == '__main__':
         parser.error("--lora requires GPT-2")
     if args.backbone == 'dinov3' and 'randomInit' in args.model_id:
         parser.error("randomInit is a GPT-2 ablation")
-    if args.d_model != 768 or args.d_model % args.n_heads:
-        parser.error("Use d_model=768 and a compatible head count with the supplied PCA embeddings")
+    if args.n_heads <= 0 or args.d_model <= 0 or args.d_model % args.n_heads:
+        parser.error("d_model must be positive and divisible by n_heads")
+    if args.d_model != 768 and not (
+        args.backbone == 'dinov3' and not args.dinov3_pretrained and
+        args.encoder == 'pca' and args.d_model % 12 == 0
+    ):
+        parser.error("A non-default width requires custom DINOv3, PCA and a multiple of 12")
     if args.window_stride < 1:
         parser.error("window_stride must be positive")
     if args.use_multi_gpu:

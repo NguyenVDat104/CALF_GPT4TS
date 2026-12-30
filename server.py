@@ -15,12 +15,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from forecasting import ROOT, compute_metrics, csv_hashes, predict, runs
+from markets import BY_FILE, DEFAULT, MARKETS
 
 CUSTOM_DATASETS_DIR = ROOT / "datasets" / "custom"
 CUSTOM_DATASETS_DIR.mkdir(parents=True, exist_ok=True)
-DEFAULT = "BTCUSDT_15m_calf.csv"
 FILE_LOCK = threading.Lock()
-app = FastAPI(title="CALF Studio", version="4.0")
+app = FastAPI(title="CALF Studio", version="4.1")
 REPORT = ROOT / "demo" / "btc-report.json"
 app.mount("/static", StaticFiles(directory=ROOT / "frontend"), name="static")
 
@@ -41,6 +41,10 @@ class ForecastRequest(BaseModel):
 
 
 def files():
+    for market in MARKETS.values():
+        path = Path(CUSTOM_DATASETS_DIR).parent / "demo" / market.filename
+        if path.is_file() and not path.is_symlink():
+            yield path
     for folder in ("custom", "ETT-small", "electricity", "traffic", "weather"):
         for path in (Path(CUSTOM_DATASETS_DIR).parent / folder).glob("*.csv"):
             if path.is_file() and not path.is_symlink():
@@ -115,6 +119,8 @@ def datasets():
                     name=path.name,
                     type=path.parent.name,
                     size=path.stat().st_size,
+                    interval=BY_FILE[path.name].interval if path.name in BY_FILE else None,
+                    pair=BY_FILE[path.name].pair if path.name in BY_FILE else None,
                     variables=cols,
                     default_var="close" if "close" in cols else cols[0],
                 )
@@ -172,6 +178,12 @@ def series(dataset: str = DEFAULT, variable: str = "close"):
 
 def run_calf_inference(req, df, hashes):
     n, h = req.seq_len, req.pred_len
+    market = BY_FILE.get(req.dataset)
+    if market and req.backbone == "dinov3":
+        if "seq_len" not in req.model_fields_set:
+            n = market.length
+        if "pred_len" not in req.model_fields_set:
+            h = market.horizon
     end = len(df) - h if req.mode == "backtest" else len(df)
     if end < n or "date" not in df or req.variable not in df:
         raise HTTPException(422, "Thiếu dữ liệu hoặc sai tên cột.")
@@ -303,6 +315,8 @@ async def upload_dataset(file: UploadFile = File(...)):
         )
     with FILE_LOCK:
         path = Path(CUSTOM_DATASETS_DIR) / name
+        if name in BY_FILE:
+            raise HTTPException(409, "Tên tệp đã tồn tại.")
         try:
             with path.open("xb") as stream:
                 stream.write(raw)
